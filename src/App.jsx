@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 const navGroups = [
   {
@@ -134,11 +134,26 @@ function PageHeader({ eyebrow, title, description, actions }) {
 }
 
 function App() {
-  const [page, setPage] = useState('Command center')
+  const [page, setPage] = useState(() => {
+    const route = window.location.hash.replace('#/', '')
+    return navGroups.flatMap(group => group.items.map(([name]) => name)).find(name => name.toLowerCase().replaceAll(' ', '-') === route) || 'Command center'
+  })
   const [mobileNav, setMobileNav] = useState(false)
   const [isLive, setIsLive] = useState(true)
-  const [incidents, setIncidents] = useState(initialIncidents)
-  const [flows, setFlows] = useState(initialFlows)
+  const [incidents, setIncidents] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('flowlens-incidents')) || initialIncidents
+    } catch {
+      return initialIncidents
+    }
+  })
+  const [flows, setFlows] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('flowlens-flows')) || initialFlows
+    } catch {
+      return initialFlows
+    }
+  })
   const [selectedIncident, setSelectedIncident] = useState(null)
   const [selectedFlow, setSelectedFlow] = useState(null)
   const [search, setSearch] = useState('')
@@ -152,11 +167,43 @@ function App() {
       return { alerts: true, autoRefresh: true, compact: false }
     }
   })
-  const [enabledIntegrations, setEnabledIntegrations] = useState(['CIC-IDS2017 model'])
+  const [enabledIntegrations, setEnabledIntegrations] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('flowlens-integrations')) || ['CIC-IDS2017 model']
+    } catch {
+      return ['CIC-IDS2017 model']
+    }
+  })
 
   useEffect(() => {
     localStorage.setItem('flowlens-settings', JSON.stringify(settings))
   }, [settings])
+
+  useEffect(() => {
+    localStorage.setItem('flowlens-incidents', JSON.stringify(incidents))
+  }, [incidents])
+
+  useEffect(() => {
+    localStorage.setItem('flowlens-flows', JSON.stringify(flows))
+  }, [flows])
+
+  useEffect(() => {
+    localStorage.setItem('flowlens-integrations', JSON.stringify(enabledIntegrations))
+  }, [enabledIntegrations])
+
+  useEffect(() => {
+    const handleRoute = () => {
+      const route = window.location.hash.replace('#/', '')
+      const name = navGroups.flatMap(group => group.items.map(([item]) => item)).find(item => item.toLowerCase().replaceAll(' ', '-') === route)
+      if (name) setPage(name)
+    }
+    window.addEventListener('hashchange', handleRoute)
+    return () => window.removeEventListener('hashchange', handleRoute)
+  }, [])
+
+  useEffect(() => {
+    document.title = `${page} · FlowLens`
+  }, [page])
 
   useEffect(() => {
     if (!settings.autoRefresh || !isLive) return undefined
@@ -225,14 +272,86 @@ function App() {
     setToast('Incident report downloaded')
   }
 
+  function navigateTo(name) {
+    setPage(name)
+    setMobileNav(false)
+    setSearch('')
+    window.location.hash = `#/${name.toLowerCase().replaceAll(' ', '-')}`
+  }
+
+  function importFlows(file) {
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => {
+      const lines = String(reader.result).split(/\r?\n/).filter(Boolean)
+      if (lines.length < 2) {
+        setToast('CSV contains no flow records')
+        return
+      }
+      const headers = lines[0].split(',').map(value => value.trim().toLowerCase())
+      const imported = lines.slice(1).map((line, index) => {
+        const values = []
+        let current = ''
+        let quoted = false
+        for (let position = 0; position < line.length; position += 1) {
+          const character = line[position]
+          if (character === '"') {
+            if (quoted && line[position + 1] === '"') {
+              current += '"'
+              position += 1
+            } else {
+              quoted = !quoted
+            }
+          } else if (character === ',' && !quoted) {
+            values.push(current.trim())
+            current = ''
+          } else {
+            current += character
+          }
+        }
+        values.push(current.trim())
+        const row = Object.fromEntries(headers.map((header, column) => [header, values[column] || '']))
+        const severity = ['Critical', 'High', 'Medium', 'Low', 'Normal'].includes(row.severity) ? row.severity : 'Normal'
+        return {
+          time: row.time || new Date().toLocaleTimeString('en-GB', { hour12: false }) + `.${String(index).padStart(3, '0')}`,
+          source: row.source || 'unknown',
+          destination: row.destination || 'unknown',
+          port: Number.parseInt(row.port, 10) || 0,
+          protocol: (row.protocol || 'TCP').toUpperCase(),
+          packets: Number.parseInt(row.packets, 10) || 0,
+          duration: row.duration || '—',
+          flag: row.flag || '—',
+          severity,
+        }
+      })
+      setFlows(current => [...imported, ...current].slice(0, 100))
+      setToast(`${imported.length} flow${imported.length === 1 ? '' : 's'} imported`)
+      navigateTo('Live traffic')
+    }
+    reader.readAsText(file)
+  }
+
+  function resetLocalData() {
+    if (!window.confirm('Reset incidents, imported flows, and local preferences?')) return
+    localStorage.removeItem('flowlens-settings')
+    localStorage.removeItem('flowlens-incidents')
+    localStorage.removeItem('flowlens-flows')
+    localStorage.removeItem('flowlens-integrations')
+    setIncidents(initialIncidents)
+    setFlows(initialFlows)
+    setSettings({ alerts: true, autoRefresh: true, compact: false })
+    setEnabledIntegrations(['CIC-IDS2017 model'])
+    setToast('Local workspace reset')
+  }
+
   const counts = { critical: incidents.filter(item => item.severity === 'Critical' && item.status !== 'Resolved').length, open: incidents.filter(item => item.status !== 'Resolved').length }
 
   function renderPage() {
     switch (page) {
       case 'Command center':
-        return <CommandCenter incidents={incidents} flows={filteredFlows} onIncident={setSelectedIncident} onNavigate={setPage} onFlow={setSelectedFlow} />
+        return <CommandCenter incidents={incidents} flows={filteredFlows} onIncident={setSelectedIncident} onNavigate={navigateTo} onFlow={setSelectedFlow} />
       case 'Live traffic':
-        return <LiveTraffic flows={filteredFlows} isLive={isLive} setIsLive={setIsLive} search={search} setSearch={setSearch} severityFilter={severityFilter} setSeverityFilter={setSeverityFilter} onSelect={setSelectedFlow} />
+        return <LiveTraffic flows={filteredFlows} isLive={isLive} setIsLive={setIsLive} search={search} setSearch={setSearch} severityFilter={severityFilter} setSeverityFilter={setSeverityFilter} onSelect={setSelectedFlow} onImport={importFlows} />
       case 'Attack lab':
         return <AttackLab runSimulation={runSimulation} />
       case 'Incidents':
@@ -240,11 +359,11 @@ function App() {
       case 'Analytics':
         return <Analytics incidents={incidents} />
       case 'Model health':
-        return <ModelHealth onIntegrations={() => setPage('Integrations')} />
+        return <ModelHealth onIntegrations={() => navigateTo('Integrations')} />
       case 'Reports':
         return <Reports incidents={incidents} onExport={exportReport} />
       case 'Settings':
-        return <Settings settings={settings} updateSetting={updateSetting} />
+        return <Settings settings={settings} updateSetting={updateSetting} onReset={resetLocalData} />
       case 'Integrations':
         return <Integrations enabled={enabledIntegrations} setEnabled={setEnabledIntegrations} />
       default:
@@ -256,16 +375,16 @@ function App() {
     <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
       <div className="brand"><span className="brand-mark"><Icon name="pulse" size={21} /></span><span>flow<span className="brand-accent">lens</span><small>NETWORK DEFENSE</small></span></div>
       <div className="workspace"><span className="workspace-icon">N</span><span><strong>Northstar Labs</strong><small>Enterprise workspace</small></span><Icon name="down" size={14} /></div>
-      <nav aria-label="Main navigation">{navGroups.map(group => <div className="nav-group" key={group.label}><span className="nav-label">{group.label}</span>{group.items.map(([name, icon]) => <button key={name} className={`nav-item ${page === name ? 'active' : ''}`} onClick={() => { setPage(name); setMobileNav(false); setSearch('') }}><Icon name={icon} size={17} /><span>{name}</span>{name === 'Incidents' && counts.critical > 0 && <span className="nav-count">{counts.critical}</span>}</button>)}</div>)}</nav>
+      <nav aria-label="Main navigation">{navGroups.map(group => <div className="nav-group" key={group.label}><span className="nav-label">{group.label}</span>{group.items.map(([name, icon]) => <button key={name} className={`nav-item ${page === name ? 'active' : ''}`} onClick={() => navigateTo(name)}><Icon name={icon} size={17} /><span>{name}</span>{name === 'Incidents' && counts.critical > 0 && <span className="nav-count">{counts.critical}</span>}</button>)}</div>)}</nav>
       <div className="sidebar-bottom"><div className="sensor-card"><span className={`sensor-dot ${isLive ? '' : 'paused'}`} /><span><strong>{isLive ? 'Sensor online' : 'Stream paused'}</strong><small>{isLive ? 'eth0 · 1 Gbps' : 'Demo stream paused'}</small></span><Icon name="dots" size={17} /></div><button className="profile"><span className="avatar">JD</span><span><strong>Jordan Davis</strong><small>Security analyst</small></span><Icon name="dots" size={17} /></button></div>
     </aside>
 
     <main className="main-content">
-      <header className="topbar"><button className="mobile-menu icon-button" aria-label="Open navigation" onClick={() => setMobileNav(!mobileNav)}><Icon name="menu" /></button><div className="breadcrumbs"><span>Workspace</span><Icon name="chevron" size={14} /><strong>{page}</strong></div><div className="topbar-right"><span className="demo-badge"><i /> DEMO ENVIRONMENT</span><button className={`icon-button notification-button ${noticeOpen ? 'pressed' : ''}`} aria-label="Notifications" onClick={() => setNoticeOpen(!noticeOpen)}><Icon name="bell" size={18} />{settings.alerts && counts.critical > 0 && <i />}</button><span className="topbar-divider" /><button className="help-button" onClick={() => setToast('FlowLens dashboard · demo data only')}>?</button></div>
-        {noticeOpen &&         <div className="notification-popover"><div className="popover-title"><strong>Notifications</strong><span>Today</span></div>{settings.alerts ? <div className="notification-item"><span className="notification-dot danger" /><span><strong>{counts.critical} critical incident{counts.critical === 1 ? '' : 's'}</strong><small>Review active security alerts</small></span></div> : <div className="notification-item"><span className="notification-dot success" /><span><strong>Security notifications are off</strong><small>Enable them in Security settings</small></span></div>}<div className="notification-item"><span className="notification-dot success" /><span><strong>Sensor is {isLive ? 'online' : 'paused'}</strong><small>Demo stream · eth0</small></span></div><button className="popover-link" onClick={() => { setPage('Incidents'); setNoticeOpen(false) }}>View incident queue <Icon name="arrow" size={13} /></button></div>}
+      <header className="topbar"><button className="mobile-menu icon-button" aria-label="Open navigation" onClick={() => setMobileNav(!mobileNav)}><Icon name="menu" /></button><div className="breadcrumbs"><span>Workspace</span><Icon name="chevron" size={14} /><strong>{page}</strong></div><div className="topbar-right"><span className="demo-badge"><i /> LOCAL WORKSPACE</span><button className={`icon-button notification-button ${noticeOpen ? 'pressed' : ''}`} aria-label="Notifications" onClick={() => setNoticeOpen(!noticeOpen)}><Icon name="bell" size={18} />{settings.alerts && counts.critical > 0 && <i />}</button><span className="topbar-divider" /><button className="help-button" onClick={() => setToast('FlowLens dashboard · local workspace')}>?</button></div>
+        {noticeOpen &&         <div className="notification-popover"><div className="popover-title"><strong>Notifications</strong><span>Today</span></div>{settings.alerts ? <div className="notification-item"><span className="notification-dot danger" /><span><strong>{counts.critical} critical incident{counts.critical === 1 ? '' : 's'}</strong><small>Review active security alerts</small></span></div> : <div className="notification-item"><span className="notification-dot success" /><span><strong>Security notifications are off</strong><small>Enable them in Security settings</small></span></div>}<div className="notification-item"><span className="notification-dot success" /><span><strong>Sensor is {isLive ? 'online' : 'paused'}</strong><small>Local sample stream · eth0</small></span></div><button className="popover-link" onClick={() => { navigateTo('Incidents'); setNoticeOpen(false) }}>View incident queue <Icon name="arrow" size={13} /></button></div>}
       </header>
       <div className="page-content">{renderPage()}</div>
-      <footer className="footer"><span>FlowLens NIDS <i>·</i> SOC Dashboard</span><span><span className="demo-dot" /> Simulated demo data <i>·</i> Not connected to live packet capture</span></footer>
+      <footer className="footer"><span>FlowLens NIDS <i>·</i> SOC Dashboard</span><span><span className="demo-dot" /> Local data <i>·</i> Browser-persisted workspace</span></footer>
     </main>
     {mobileNav && <button className="mobile-backdrop" aria-label="Close navigation" onClick={() => setMobileNav(false)} />}
     {selectedIncident && <IncidentDrawer incident={incidents.find(item => item.id === selectedIncident.id) || selectedIncident} onClose={() => setSelectedIncident(null)} onAcknowledge={acknowledgeIncident} />}
@@ -297,12 +416,13 @@ function CommandCenter({ incidents, flows, onIncident, onNavigate, onFlow }) {
   </>
 }
 
-function LiveTraffic({ flows, isLive, setIsLive, search, setSearch, severityFilter, setSeverityFilter, onSelect }) {
+function LiveTraffic({ flows, isLive, setIsLive, search, setSearch, severityFilter, setSeverityFilter, onSelect, onImport }) {
+  const fileInput = useRef(null)
   return <>
     <PageHeader eyebrow="MONITOR / NETWORK" title="Live traffic" description="Inspect network flows and review suspicious connections." actions={<Button variant="primary" icon={isLive ? 'pulse' : 'activity'} onClick={() => setIsLive(!isLive)}><span className={isLive ? 'live-button-dot' : ''}>{isLive ? 'Pause stream' : 'Resume stream'}</span></Button>} />
     <div className="demo-notice"><span className="notice-icon"><Icon name="activity" size={16} /></span><span>Flow records below are <strong>sample data</strong>. This dashboard does not capture packets or connect to a network sensor.</span><button onClick={() => setIsLive(!isLive)}>{isLive ? 'Pause demo stream' : 'Resume demo stream'}</button></div>
     <div className="stats-strip"><div><span>Flows / min</span><strong>1,284</strong><i className="text-positive">+4.2%</i></div><div><span>Bandwidth</span><strong>842 <small>Mbps</small></strong><i className="text-positive">+2.1%</i></div><div><span>Flagged flows</span><strong>38</strong><i className="text-danger">+12.4%</i></div><div><span>Sensor</span><strong><i className="sensor-dot" /> {isLive ? 'Online' : 'Paused'}</strong><i>eth0 · demo</i></div></div>
-    <section className="panel traffic-table-panel"><div className="panel-head"><div><h2>Flow explorer <span className="count-chip">{flows.length}</span></h2><p>Showing recent flows · sorted by time</p></div><div className="table-actions"><label className="table-search"><Icon name="search" size={15} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search IP, port..." aria-label="Search flows" /></label><select className="select-button" value={severityFilter} onChange={event => setSeverityFilter(event.target.value)} aria-label="Filter by severity"><option>All severities</option><option>Critical</option><option>High</option><option>Medium</option><option>Low</option><option>Normal</option></select><Button icon="download" onClick={() => { const csv = ['time,source,destination,port,protocol,packets,flag,severity', ...flows.map(flow => `${flow.time},${flow.source},${flow.destination},${flow.port},${flow.protocol},${flow.packets},${flow.flag},${flow.severity}`)].join('\n'); const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); link.download = 'flowlens-flows.csv'; link.click(); URL.revokeObjectURL(link.href) }}>Export</Button></div></div><TrafficTable flows={flows} onSelect={onSelect} /><div className="table-footer"><span>Showing {flows.length} sample flows</span><span>Demo data <i>·</i> Refresh is simulated</span></div></section>
+    <section className="panel traffic-table-panel"><div className="panel-head"><div><h2>Flow explorer <span className="count-chip">{flows.length}</span></h2><p>Showing recent flows · sorted by time</p></div><div className="table-actions"><label className="table-search"><Icon name="search" size={15} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search IP, port..." aria-label="Search flows" /></label><select className="select-button" value={severityFilter} onChange={event => setSeverityFilter(event.target.value)} aria-label="Filter by severity"><option>All severities</option><option>Critical</option><option>High</option><option>Medium</option><option>Low</option><option>Normal</option></select><input ref={fileInput} type="file" accept=".csv,text/csv" hidden onChange={event => { onImport(event.target.files?.[0]); event.target.value = '' }} /><Button icon="plus" onClick={() => fileInput.current?.click()}>Import CSV</Button><Button icon="download" onClick={() => { const csv = ['time,source,destination,port,protocol,packets,flag,severity', ...flows.map(flow => `${flow.time},${flow.source},${flow.destination},${flow.port},${flow.protocol},${flow.packets},${flow.flag},${flow.severity}`)].join('\n'); const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); link.download = 'flowlens-flows.csv'; link.click(); URL.revokeObjectURL(link.href) }}>Export</Button></div></div><TrafficTable flows={flows} onSelect={onSelect} /><div className="table-footer"><span>Showing {flows.length} flows</span><span>Local workspace <i>·</i> Import or export CSV</span></div></section>
   </>
 }
 
@@ -361,7 +481,7 @@ function Reports({ incidents, onExport }) {
   </>
 }
 
-function Settings({ settings, updateSetting }) {
+function Settings({ settings, updateSetting, onReset }) {
   const rows = [
     ['alerts', 'Security notifications', 'Show alerts for critical incidents and detection events', true],
     ['autoRefresh', 'Auto-refresh dashboard', 'Refresh the demo stream and summary data automatically', true],
@@ -369,7 +489,7 @@ function Settings({ settings, updateSetting }) {
   ]
   return <>
     <PageHeader eyebrow="MANAGE / PREFERENCES" title="Security settings" description="Configure dashboard preferences and analyst notifications." />
-    <section className="settings-layout"><div className="settings-nav panel"><span className="settings-nav-title">PREFERENCES</span><button className="settings-nav-item active"><Icon name="settings" size={16} /> General</button><button className="settings-nav-item" onClick={() => document.getElementById('notifications')?.scrollIntoView({ behavior: 'smooth' })}><Icon name="bell" size={16} /> Notifications</button><button className="settings-nav-item" onClick={() => document.getElementById('data-display')?.scrollIntoView({ behavior: 'smooth' })}><Icon name="chart" size={16} /> Data display</button></div><div className="settings-main"><section className="panel settings-section" id="notifications"><div className="panel-head"><div><h2>Notifications & display</h2><p>Changes are saved in this browser.</p></div><span className="saved-label"><Icon name="check" size={13} /> Saved automatically</span></div>{rows.map(([key, title, text, defaultValue]) => <div className="setting-row" id={key === 'compact' ? 'data-display' : undefined} key={key}><span><strong>{title}</strong><small>{text}</small></span><button role="switch" aria-checked={settings[key] ?? defaultValue} aria-label={title} className={`toggle ${settings[key] ?? defaultValue ? 'toggle-on' : ''}`} onClick={() => updateSetting(key)}><i /></button></div>)}</section><section className="panel settings-section"><div className="panel-head"><div><h2>Workspace</h2><p>Current demo workspace information</p></div></div><div className="info-rows"><div><span>Workspace</span><strong>Northstar Labs</strong></div><div><span>Environment</span><strong><span className="demo-dot" /> Demo</strong></div><div><span>Default sensor</span><strong>eth0 · simulated</strong></div><div><span>Data retention</span><strong>Session only</strong></div></div></section></div></section>
+    <section className="settings-layout"><div className="settings-nav panel"><span className="settings-nav-title">PREFERENCES</span><button className="settings-nav-item active"><Icon name="settings" size={16} /> General</button><button className="settings-nav-item" onClick={() => document.getElementById('notifications')?.scrollIntoView({ behavior: 'smooth' })}><Icon name="bell" size={16} /> Notifications</button><button className="settings-nav-item" onClick={() => document.getElementById('data-display')?.scrollIntoView({ behavior: 'smooth' })}><Icon name="chart" size={16} /> Data display</button></div><div className="settings-main"><section className="panel settings-section" id="notifications"><div className="panel-head"><div><h2>Notifications & display</h2><p>Changes are saved in this browser.</p></div><span className="saved-label"><Icon name="check" size={13} /> Saved automatically</span></div>{rows.map(([key, title, text, defaultValue]) => <div className="setting-row" id={key === 'compact' ? 'data-display' : undefined} key={key}><span><strong>{title}</strong><small>{text}</small></span><button role="switch" aria-checked={settings[key] ?? defaultValue} aria-label={title} className={`toggle ${settings[key] ?? defaultValue ? 'toggle-on' : ''}`} onClick={() => updateSetting(key)}><i /></button></div>)}</section><section className="panel settings-section"><div className="panel-head"><div><h2>Workspace</h2><p>Current local workspace information</p></div></div><div className="info-rows"><div><span>Workspace</span><strong>Northstar Labs</strong></div><div><span>Environment</span><strong><span className="demo-dot" /> Local</strong></div><div><span>Default sensor</span><strong>eth0 · sample stream</strong></div><div><span>Data retention</span><strong>Browser storage</strong></div></div><Button variant="secondary" onClick={onReset}>Reset local workspace</Button></section></div></section>
   </>
 }
 
