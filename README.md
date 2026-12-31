@@ -22,6 +22,8 @@ npm run preview
 
 The dashboard includes a command center, searchable live traffic explorer, CSV import/export, safe attack simulations, incident triage, analytics, model comparison, browser-persisted preferences and workspace data, and integration status. Incidents and flow records remain in local browser storage and survive reloads. The project report also identifies NSL-KDD as a fallback dataset and lists Random Forest, XGBoost, Logistic Regression, Isolation Forest, and planned SHAP explanations.
 
+Flow CSV import expects a header row with `time`, `source`, `destination`, `port`, `protocol`, `packets`, `flag`, and `severity` columns. `duration` is optional; unknown severity values are imported as `Normal`.
+
 The saved Random Forest artifact runs separately from this React app. Model evaluation scores and live detection results have not been connected or verified here; the figures in the dashboard are labeled demo data. The proposed Phase 2 work includes dataset preprocessing, model benchmarking, Scapy-based capture, and Streamlit/model integration.
 
 ## GitHub Pages
